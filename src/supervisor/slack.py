@@ -7,6 +7,7 @@ from slack_bolt.async_app import AsyncApp
 log = logging.getLogger(__name__)
 
 ReplyHandler = Callable[[str, str, str], Awaitable[None]]
+ChannelMessageHandler = Callable[[str, str, str], Awaitable[None]]
 
 
 class SlackBridge:
@@ -16,11 +17,13 @@ class SlackBridge:
         app_token: str,
         channel_id: str,
         on_reply: ReplyHandler,
+        on_channel_message: ChannelMessageHandler | None = None,
     ) -> None:
         self.bot_token = bot_token
         self.app_token = app_token
         self.channel_id = channel_id
         self.on_reply = on_reply
+        self.on_channel_message = on_channel_message
         self.app = AsyncApp(token=bot_token)
 
         # Diagnostic middleware — logs EVERY event body pre-dispatch to help
@@ -51,22 +54,43 @@ class SlackBridge:
         if event.get("channel") != self.channel_id:
             log.info("  → skip: channel mismatch (want %s)", self.channel_id)
             return
-        thread_ts = event.get("thread_ts")
-        if not thread_ts:
-            log.info("  → skip: not a thread reply")
-            return
         if event.get("bot_id"):
             log.info("  → skip: bot message")
             return
+        if event.get("subtype"):
+            log.info("  → skip: subtype=%s", event.get("subtype"))
+            return
         text = (event.get("text") or "").strip()
         user = event.get("user", "")
+        ts = event.get("ts", "")
         if not text:
             log.info("  → skip: empty text")
             return
+
+        thread_ts = event.get("thread_ts")
+        if thread_ts:
+            try:
+                await self.on_reply(thread_ts, text, user)
+            except Exception:
+                log.exception("on_reply handler failed")
+        elif self.on_channel_message is not None:
+            try:
+                await self.on_channel_message(text, user, ts)
+            except Exception:
+                log.exception("on_channel_message handler failed")
+        else:
+            log.info("  → skip: top-level channel message, no default project")
+
+    async def add_reaction(self, ts: str, name: str) -> bool:
         try:
-            await self.on_reply(thread_ts, text, user)
-        except Exception:
-            log.exception("on_reply handler failed")
+            await self.app.client.reactions_add(
+                channel=self.channel_id, timestamp=ts, name=name,
+            )
+            return True
+        except Exception as e:
+            # Needs reactions:write scope; not fatal if missing.
+            log.info("reactions_add skipped (%s)", e)
+            return False
 
     async def start(self) -> None:
         # Fresh handler each start so reconnect cycles get a clean client.

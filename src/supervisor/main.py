@@ -11,7 +11,7 @@ from .config import load_settings
 from .hooks import make_router
 from .slack import SlackBridge
 from .state import StateStore
-from .tmux import submit_prompt
+from .tmux import has_session, submit_prompt
 
 load_dotenv()
 logging.basicConfig(
@@ -26,6 +26,9 @@ REPORT_INTERVAL_MIN = int(os.environ.get("REPORT_INTERVAL_MIN", "30"))
 # rate-limits socket reconnects, so frequent restarts made things worse.
 # Set to 1800+ (30min+) if a heartbeat replacement is still needed.
 SOCKET_CYCLE_SEC = int(os.environ.get("SOCKET_CYCLE_SEC", "0"))
+# Top-level channel messages (not thread replies) are routed to this project's
+# tmux session. Unset to drop such messages silently.
+DEFAULT_PROJECT = os.environ.get("SLACK_DEFAULT_PROJECT", "").strip() or None
 
 
 async def scheduled_process_restart() -> None:
@@ -93,11 +96,35 @@ async def lifespan(app: FastAPI):
                 thread_ts=thread_ts,
             )
 
+    async def on_channel_message(text: str, user: str, ts: str) -> None:
+        if DEFAULT_PROJECT is None:
+            log.info("channel message dropped: SLACK_DEFAULT_PROJECT unset")
+            return
+        project = settings.projects.get(DEFAULT_PROJECT)
+        if project is None:
+            log.warning("channel message dropped: default project '%s' not in projects.yml",
+                        DEFAULT_PROJECT)
+            return
+        if not has_session(project.tmux_session):
+            log.info("channel message: tmux session '%s' not running", project.tmux_session)
+            await slack.post(
+                f"⚠️ [{project.name}] tmux 세션 없음. `scripts/start_project.sh {project.name}` 먼저 실행.",
+            )
+            return
+        log.info(
+            "channel-msg route to project=%s tmux=%s user=%s text=%r",
+            project.name, project.tmux_session, user, text,
+        )
+        submit_prompt(project.tmux_session, text)
+        # Best-effort ack (needs reactions:write scope — skipped if not granted).
+        await slack.add_reaction(ts, "eyes")
+
     slack = SlackBridge(
         bot_token=settings.slack_bot_token,
         app_token=settings.slack_app_token,
         channel_id=settings.slack_channel_id,
         on_reply=on_slack_reply,
+        on_channel_message=on_channel_message,
     )
 
     app.state.settings = settings
@@ -109,9 +136,9 @@ async def lifespan(app: FastAPI):
     reporter_task = asyncio.create_task(progress_reporter(state, slack))
     restart_task = asyncio.create_task(scheduled_process_restart())
     log.info(
-        "supervisor started projects=%s state=%s report_interval=%dm socket_cycle=%ds",
+        "supervisor started projects=%s state=%s report_interval=%dm socket_cycle=%ds default_project=%s",
         list(settings.projects.keys()), STATE_PATH,
-        REPORT_INTERVAL_MIN, SOCKET_CYCLE_SEC,
+        REPORT_INTERVAL_MIN, SOCKET_CYCLE_SEC, DEFAULT_PROJECT,
     )
     try:
         yield
