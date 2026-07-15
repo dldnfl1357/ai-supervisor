@@ -1,0 +1,13 @@
+# Copy to config/projects.yml and edit for your setup.
+# Each project maps a tmux session to a repo path and picks a runner.
+
+projects:
+  - name: myapp
+    path: /path/to/your/repo
+    tmux_session: myapp
+    runner: codex     # claude | codex
+
+  # - name: another
+  #   path: /path/to/another/repo
+  #   tmux_session: another
+  #   runner: claude
