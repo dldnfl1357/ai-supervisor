@@ -112,6 +112,10 @@ tmux attach -t myapp
 
 Codex (or Claude) comes up in that tmux session. Its first turn-end notification pops a message in your Slack channel: `[myapp] 세션 시작 (runner=codex)`. Reply in that thread from anywhere.
 
+### Optional: drive a "manager" session from top-level channel messages
+
+If you want to type instructions directly in the channel (not inside a project's thread), register a `manager` project pointing at a scratch directory whose `AGENTS.md` describes the manager's role, then set `SLACK_DEFAULT_PROJECT=manager` in `.env`. Any top-level channel message will be forwarded to that session's tmux — so the manager agent can either handle the request itself or dispatch to another session via `tmux send-keys`. Thread replies still route to their own project as before.
+
 ## Configuration reference
 
 ### `.env`
@@ -125,6 +129,7 @@ Codex (or Claude) comes up in that tmux session. Its first turn-end notification
 | `SUPERVISOR_PORT` | default `8765` |
 | `REPORT_INTERVAL_MIN` | progress-report cadence, default `30` |
 | `SOCKET_CYCLE_SEC` | `0` (default, off) — see [Troubleshooting](#troubleshooting) |
+| `SLACK_DEFAULT_PROJECT` | optional; top-level channel messages route to this project's tmux session |
 
 ### `config/projects.yml`
 
