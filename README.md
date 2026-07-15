@@ -128,7 +128,6 @@ If you want to type instructions directly in the channel (not inside a project's
 | `SUPERVISOR_HOST` | default `127.0.0.1` |
 | `SUPERVISOR_PORT` | default `8765` |
 | `REPORT_INTERVAL_MIN` | progress-report cadence, default `30` |
-| `SOCKET_CYCLE_SEC` | `0` (default, off) — see [Troubleshooting](#troubleshooting) |
 | `SLACK_DEFAULT_PROJECT` | optional; top-level channel messages route to this project's tmux session |
 
 ### `config/projects.yml`
@@ -154,7 +153,7 @@ projects:
 ## Troubleshooting
 
 **Slack replies never reach the supervisor.**
-The usual cause is Slack Socket Mode's reconnect rate limit. If the process reconnects too many times in a short window, new sessions come up successfully (`A new session established` in the log) but Slack silently stops delivering events — outbound `chat.postMessage` keeps working, which makes the failure counter-intuitive. Wait about 5 minutes without any restarts and it clears. Corollary: don't reconnect the socket periodically in code. `SOCKET_CYCLE_SEC=0` (the default) is correct; only raise it if you have real evidence of a persistent idle drop.
+Two causes, both empirically confirmed. (1) NAT / firewall idle timeouts kill the WebSocket silently if it goes quiet for a few minutes. The supervisor monkey-patches `aiohttp.ClientSession.ws_connect(heartbeat=30.0)` at startup so the socket sends a proactive ping every 30 seconds, which prevents this. (2) Slack Socket Mode rate-limits reconnects; if you kickstart the process too many times in a short window, the next "A new session established" line appears but Slack silently stops delivering events — outbound `chat.postMessage` keeps working, which makes the failure counter-intuitive. Wait about 5–10 minutes without any restarts and it clears. In practice this means: batch code changes and kickstart once, not repeatedly.
 
 **Codex/Claude receives text but doesn't actually submit.**
 The TUIs treat tmux-injected input as bracketed paste, so the first trailing Enter is a newline inside the composer. The supervisor uses `text → Enter → sleep 0.3s → Enter` (`submit_prompt`) to force a submit. If you're testing manually with `tmux send-keys`, send two Enter presses.

@@ -4,14 +4,30 @@ import os
 from contextlib import asynccontextmanager
 from pathlib import Path
 
+import aiohttp
 from dotenv import load_dotenv
 from fastapi import FastAPI
 
-from .config import load_settings
-from .hooks import make_router
-from .slack import SlackBridge
-from .state import StateStore
-from .tmux import has_session, submit_prompt
+# Force aiohttp WebSocket heartbeat so Slack Socket Mode connections stay
+# alive across NAT/idle timeouts. slack_sdk's aiohttp adapter doesn't expose
+# this parameter, and without it Slack silently stops delivering events after
+# a few minutes of idle (outbound chat.postMessage keeps working, which is
+# what makes the failure counter-intuitive to debug).
+_orig_aiohttp_ws_connect = aiohttp.ClientSession.ws_connect
+
+
+def _patched_ws_connect(self, url, **kwargs):
+    kwargs.setdefault("heartbeat", 30.0)
+    return _orig_aiohttp_ws_connect(self, url, **kwargs)
+
+
+aiohttp.ClientSession.ws_connect = _patched_ws_connect
+
+from .config import load_settings  # noqa: E402
+from .hooks import make_router  # noqa: E402
+from .slack import SlackBridge  # noqa: E402
+from .state import StateStore  # noqa: E402
+from .tmux import has_session, submit_prompt  # noqa: E402
 
 load_dotenv()
 logging.basicConfig(
@@ -22,27 +38,9 @@ log = logging.getLogger("supervisor")
 
 STATE_PATH = Path(__file__).resolve().parents[2] / "state" / "state.json"
 REPORT_INTERVAL_MIN = int(os.environ.get("REPORT_INTERVAL_MIN", "30"))
-# 0 disables the scheduled process restart. Default off — we suspect Slack
-# rate-limits socket reconnects, so frequent restarts made things worse.
-# Set to 1800+ (30min+) if a heartbeat replacement is still needed.
-SOCKET_CYCLE_SEC = int(os.environ.get("SOCKET_CYCLE_SEC", "0"))
 # Top-level channel messages (not thread replies) are routed to this project's
 # tmux session. Unset to drop such messages silently.
 DEFAULT_PROJECT = os.environ.get("SLACK_DEFAULT_PROJECT", "").strip() or None
-
-
-async def scheduled_process_restart() -> None:
-    """Exit the process after SOCKET_CYCLE_SEC so LaunchAgent brings us back
-    with a completely fresh Slack Socket Mode client. Disabled when
-    SOCKET_CYCLE_SEC == 0."""
-    if SOCKET_CYCLE_SEC <= 0:
-        return
-    try:
-        await asyncio.sleep(SOCKET_CYCLE_SEC)
-    except asyncio.CancelledError:
-        return
-    log.info("scheduled restart: exiting for LaunchAgent to respawn")
-    os._exit(0)
 
 
 async def progress_reporter(state: StateStore, slack: SlackBridge) -> None:
@@ -138,17 +136,15 @@ async def lifespan(app: FastAPI):
 
     slack_task = asyncio.create_task(slack.start())
     reporter_task = asyncio.create_task(progress_reporter(state, slack))
-    restart_task = asyncio.create_task(scheduled_process_restart())
     log.info(
-        "supervisor started projects=%s state=%s report_interval=%dm socket_cycle=%ds default_project=%s",
+        "supervisor started projects=%s state=%s report_interval=%dm default_project=%s",
         list(settings.projects.keys()), STATE_PATH,
-        REPORT_INTERVAL_MIN, SOCKET_CYCLE_SEC, DEFAULT_PROJECT,
+        REPORT_INTERVAL_MIN, DEFAULT_PROJECT,
     )
     try:
         yield
     finally:
         reporter_task.cancel()
-        restart_task.cancel()
         try:
             await slack.stop()
         except Exception:
