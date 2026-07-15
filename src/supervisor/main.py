@@ -111,12 +111,16 @@ async def lifespan(app: FastAPI):
                 f"⚠️ [{project.name}] tmux 세션 없음. `scripts/start_project.sh {project.name}` 먼저 실행.",
             )
             return
+        # Roll the default project's thread_ts over to this user message so the
+        # next turn-end posts as a thread reply on their message instead of in
+        # the manager's previous session thread.
+        state.ensure(project.name, project.tmux_session)
+        state.set_thread(project.name, ts)
         log.info(
-            "channel-msg route to project=%s tmux=%s user=%s text=%r",
-            project.name, project.tmux_session, user, text,
+            "channel-msg route to project=%s tmux=%s user=%s ts=%s text=%r",
+            project.name, project.tmux_session, user, ts, text,
         )
         submit_prompt(project.tmux_session, text)
-        # Best-effort ack (needs reactions:write scope — skipped if not granted).
         await slack.add_reaction(ts, "eyes")
 
     slack = SlackBridge(
